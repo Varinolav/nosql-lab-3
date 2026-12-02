@@ -34,6 +34,7 @@ import ru.nosql.lab3.exception.ConflictException;
 import ru.nosql.lab3.exception.ValidationException;
 import ru.nosql.lab3.repository.redis.RedisRequestDraftRepository;
 import ru.nosql.lab3.repository.scylla.ScyllaBookingEvents;
+import ru.nosql.lab3.service.BookingEventJournal;
 import ru.nosql.lab3.service.BookingRequestService;
 import ru.nosql.lab3.service.RoomService;
 
@@ -41,6 +42,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -59,6 +61,7 @@ class Lab3ApplicationTests {
     @Autowired RoomService rooms;
     @Autowired BookingRequestService requests;
     @Autowired ScyllaBookingEvents events;
+    @Autowired BookingEventJournal journal;
     @Autowired ru.nosql.lab3.service.ProcessingRuleService rules;
     @Autowired PlatformTransactionManager transactionManager;
     @MockitoBean RedisRequestDraftRepository drafts;
@@ -174,6 +177,7 @@ class Lab3ApplicationTests {
         var before = requests.findById(request.id());
         var transaction = new TransactionTemplate(transactionManager);
         LocalDate day = before.history().get(0).utcDay();
+        Instant rollbackFrom = Instant.now().minusMillis(1);
 
         assertThrows(IllegalStateException.class, () -> transaction.executeWithoutResult(status -> {
             var approved = requests.approve(request.id());
@@ -190,6 +194,9 @@ class Lab3ApplicationTests {
         assertEquals(before.updatedAt(), after.updatedAt());
         assertEquals(List.of(RequestAction.CREATED), events.findByDay(request.id(), day)
                 .stream().map(RequestHistoryEntry::action).toList());
+        var approvals = journal.findByResult(RequestAction.APPROVED, rollbackFrom,
+                Instant.now().plusMillis(1), 100, null);
+        assertTrue(approvals.content().stream().noneMatch(event -> request.id().equals(event.requestId())));
     }
 
     @Test
@@ -200,6 +207,10 @@ class Lab3ApplicationTests {
         var approval = approved.history().get(approved.history().size() - 1);
         assertEquals(RequestAction.APPROVED, approval.action());
         assertTrue(events.findByDay(approved.id(), approval.utcDay()).contains(approval));
+        var byResult = journal.findByResult(RequestAction.APPROVED, approval.occurredAt(),
+                approval.occurredAt().plusMillis(1), 100, null);
+        assertTrue(byResult.content().stream().anyMatch(event -> event.requestId().equals(approved.id())
+                && event.result() == RequestAction.APPROVED));
         var filter = new RequestSearchQuery(null, null, null, null, RequestAction.APPROVED,
                 null, null, "createdAt", "DESC", 0, 1);
         var page = requests.searchPage(filter);
@@ -227,6 +238,38 @@ class Lab3ApplicationTests {
         assertEquals(List.of(created), events.findByDay(id, LocalDate.of(2026, 2, 15)));
         assertEquals(List.of(secondRevision), events.findByDay(id, LocalDate.of(2026, 2, 16)));
         assertEquals(List.of(created, secondRevision), requests.findById(id).history());
+    }
+
+    @Test
+    void pagesEventsByResultAcrossEqualTimestampsAndUtcDays() {
+        Instant from = Instant.parse("2000-06-20T23:59:59.999Z");
+        Instant midnight = from.plusMillis(1);
+        Instant to = midnight.plusMillis(1);
+
+        events.save(new BookingEvent(new UUID(0, 1), "older",
+                new RequestHistoryEntry(RequestAction.APPROVED, from, null)));
+        events.save(new BookingEvent(new UUID(0, 2), "first-request",
+                new RequestHistoryEntry(RequestAction.APPROVED, midnight, null)));
+        events.save(new BookingEvent(new UUID(0, 3), "second-request",
+                new RequestHistoryEntry(RequestAction.APPROVED, midnight, null)));
+        events.save(new BookingEvent(new UUID(0, 4), "excluded-time",
+                new RequestHistoryEntry(RequestAction.APPROVED, to, null)));
+        events.save(new BookingEvent(new UUID(0, 5), "excluded-result",
+                new RequestHistoryEntry(RequestAction.REJECTED, midnight, null)));
+
+        var first = journal.findByResult(RequestAction.APPROVED, from, to, 1, null);
+        assertEquals(new UUID(0, 3), first.content().get(0).id());
+        assertNotNull(first.nextCursor());
+        assertThrows(ValidationException.class,
+                () -> journal.findByResult(RequestAction.REJECTED, from, to, 1, first.nextCursor()));
+
+        var second = journal.findByResult(RequestAction.APPROVED, from, to, 1, first.nextCursor());
+        assertEquals(new UUID(0, 2), second.content().get(0).id());
+        assertNotNull(second.nextCursor());
+
+        var third = journal.findByResult(RequestAction.APPROVED, from, to, 1, second.nextCursor());
+        assertEquals(new UUID(0, 1), third.content().get(0).id());
+        assertNull(third.nextCursor());
     }
 
     @Test

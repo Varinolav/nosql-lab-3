@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowRight, Building2, CalendarDays, Check, Clock3, DoorOpen,
-  LayoutDashboard, LoaderCircle, Plus, RefreshCw, Save, Search, Sparkles,
+  LayoutDashboard, List, LoaderCircle, Plus, RefreshCw, Save, Search, Sparkles,
   ShieldCheck, Trash2, Users, X, XCircle,
 } from 'lucide-react'
 import { api } from './api'
@@ -405,6 +405,120 @@ function RequestsView({ rooms, loading, onRefresh, onAction, notify, canReview =
   )
 }
 
+function initialEventFilters() {
+  const to = new Date()
+  to.setMinutes(to.getMinutes() + 1, 0, 0)
+  const from = new Date(to)
+  from.setDate(from.getDate() - 7)
+  const localValue = (date) => new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16)
+  return { result: 'CREATED', from: localValue(from), to: localValue(to) }
+}
+
+const eventTime = new Intl.DateTimeFormat('ru-RU', { dateStyle: 'short', timeStyle: 'medium' })
+
+function EventsView() {
+  const [filters, setFilters] = useState(initialEventFilters)
+  const [page, setPage] = useState(null)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
+  const activeRequest = useRef(null)
+
+  useEffect(() => () => activeRequest.current?.abort(), [])
+
+  const update = ({ target: { name, value } }) => {
+    setFilters((current) => ({ ...current, [name]: value }))
+  }
+
+  const fetchPage = async (query, cursor) => {
+    activeRequest.current?.abort()
+    const controller = new AbortController()
+    activeRequest.current = controller
+    setLoading(true)
+    setError('')
+    if (!cursor) setPage(null)
+
+    try {
+      const { content, nextCursor } = await api.events.byResult({ ...query, cursor }, controller.signal)
+      if (controller.signal.aborted) return
+      setPage((previous) => ({
+        query,
+        content: cursor ? [...previous.content, ...content] : content,
+        nextCursor,
+      }))
+    } catch (error) {
+      if (!controller.signal.aborted) setError(`Не удалось загрузить события. ${error.message}`)
+    } finally {
+      if (!controller.signal.aborted) setLoading(false)
+    }
+  }
+
+  const search = (event) => {
+    event.preventDefault()
+    const from = new Date(filters.from)
+    const to = new Date(filters.to)
+    if (!(from < to)) {
+      setError('Укажи начало периода раньше окончания.')
+      return
+    }
+    fetchPage({ result: filters.result, from: from.toISOString(), to: to.toISOString() })
+  }
+
+  return (
+    <section className="panel overflow-hidden" aria-label="Поиск событий">
+      <form onSubmit={search} className="border-b border-[#241b20]/10 bg-[#f7eef1]/60 p-5 sm:p-7">
+        <fieldset disabled={loading} className="grid min-w-0 gap-4 md:grid-cols-2 xl:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)_minmax(0,1fr)_auto]">
+          <label className="min-w-0 md:col-span-2 xl:col-span-1">
+            <span className="label">Результат операции</span>
+            <select className="field" name="result" value={filters.result} onChange={update}>
+              {Object.entries(actionNames).map(([result, label]) => <option value={result} key={result}>{label}</option>)}
+            </select>
+          </label>
+          <label className="min-w-0">
+            <span className="label">Период с</span>
+            <input className="field min-w-0" type="datetime-local" name="from" value={filters.from} onChange={update} required />
+          </label>
+          <label className="min-w-0">
+            <span className="label">До</span>
+            <input className="field min-w-0" type="datetime-local" name="to" value={filters.to} onChange={update} required />
+          </label>
+          <button type="submit" className="btn-primary self-end !text-[#241b20] md:justify-self-start">
+            <Search aria-hidden="true" className="size-4" /> Найти события
+          </button>
+        </fieldset>
+        <p className="mt-3 text-sm text-[#776b71]">Время указано в часовом поясе браузера.</p>
+      </form>
+
+      {error && <p role="alert" className="px-5 pt-5 text-sm font-bold text-[#8f2444] sm:px-7">{error}</p>}
+      {page?.content.length > 0 && (
+        <ul className="divide-y divide-[#241b20]/10 px-5 sm:px-7">
+          {page.content.map(({ id, result, occurredAt, requestId, comment }) => (
+            <li key={id} className="grid gap-1.5 py-4 text-sm sm:grid-cols-[10rem_minmax(0,1fr)] sm:gap-4">
+              <time dateTime={occurredAt} className="tabular-nums text-[#776b71]">{eventTime.format(new Date(occurredAt))}</time>
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                  <p className="font-extrabold">{actionNames[result] || result}</p>
+                  <p className="break-all text-xs text-[#776b71]">Заявка #{requestId}</p>
+                </div>
+                {comment && <p className="mt-1 whitespace-pre-wrap break-words text-[#51454b]">{comment}</p>}
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+      {page?.content.length === 0 && !loading && (
+        <div className="p-5 sm:p-7"><EmptyState icon={List} title="Событий за этот период нет" text="Выбери другой результат или измени даты поиска." /></div>
+      )}
+      {(loading || page?.nextCursor) && <div className="flex justify-center border-t border-[#241b20]/10 p-4">
+        {loading ? <p role="status" className="flex min-h-11 items-center gap-2 text-sm text-[#776b71]">
+          <LoaderCircle aria-hidden="true" className="size-4 motion-safe:animate-spin" /> Загрузка событий…
+        </p> : <button className="btn-soft" type="button" onClick={() => fetchPage(page.query, page.nextCursor)}>
+          Показать ещё
+        </button>}
+      </div>}
+    </section>
+  )
+}
+
 function RulesView({ notify }) {
   const [rules, setRules] = useState([])
   const [form, setForm] = useState({ name: '', description: '', comment: '' })
@@ -522,9 +636,10 @@ export default function App() {
 
   const nav = isAdmin
     ? [
-        { id: 'approvals', label: 'Подтверждение', icon: ShieldCheck, count: pendingCount },
+        { id: 'approvals', label: 'Подтверждение', mobileLabel: 'Заявки', icon: ShieldCheck, count: pendingCount },
         { id: 'rooms', label: 'Аудитории', icon: DoorOpen },
         { id: 'rules', label: 'Правила', icon: LayoutDashboard },
+        { id: 'events', label: 'События', icon: List },
       ]
     : [
         { id: 'booking', label: 'Забронировать', icon: Sparkles },
@@ -536,24 +651,25 @@ export default function App() {
       <header className="sticky top-0 z-40 border-b border-[#241b20]/10 bg-[#fffaf5]/85 backdrop-blur-xl">
         <div className="mx-auto flex max-w-[1440px] items-center gap-4 px-4 py-3 sm:px-7">
           <a href={isAdmin ? '/admin' : '/'} className="mr-auto flex items-center gap-3"><span className={`grid size-10 place-items-center rounded-[14px] border-2 border-[#241b20] text-white shadow-[3px_3px_0_#241b20] ${isAdmin ? 'bg-[#241b20]' : 'bg-[#ff5d8f]'}`}>{isAdmin ? <ShieldCheck className="size-5" /> : <DoorOpen className="size-5" />}</span><span className="font-display text-lg font-extrabold">roomie{isAdmin && <span className="text-[#ff477e]"> admin</span>}</span></a>
-          <nav className="hidden items-center gap-1 rounded-2xl bg-white p-1.5 shadow-sm md:flex">{nav.map(({ id, label, icon: Icon, count }) => <button key={id} onClick={() => setView(id)} className={`flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-extrabold transition ${view === id ? 'bg-[#241b20] text-white' : 'text-[#655960] hover:bg-[#f7eef1]'}`}><Icon className="size-4" />{label}{count > 0 && <span className="grid min-w-5 place-items-center rounded-full bg-[#ff5d8f] px-1.5 py-0.5 text-[11px] text-white">{count}</span>}</button>)}</nav>
+          <nav className={`hidden items-center gap-1 rounded-2xl bg-white p-1.5 shadow-sm ${isAdmin ? 'lg:flex' : 'md:flex'}`}>{nav.map(({ id, label, icon: Icon, count }) => <button key={id} onClick={() => setView(id)} aria-current={view === id ? 'page' : undefined} className={`flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-extrabold transition ${view === id ? 'bg-[#241b20] text-white' : 'text-[#655960] hover:bg-[#f7eef1]'}`}><Icon className="size-4" />{label}{count > 0 && <span className="grid min-w-5 place-items-center rounded-full bg-[#ff5d8f] px-1.5 py-0.5 text-[11px] text-white">{count}</span>}</button>)}</nav>
           {isAdmin ? <a href="/" className="btn-soft !min-h-10 !px-3"><DoorOpen className="size-4" /><span className="hidden sm:inline">К пользователю</span></a> : <><a href="/admin" className="btn-soft !min-h-10 !px-3"><ShieldCheck className="size-4" /><span className="hidden sm:inline">Админка</span></a><label className="hidden max-w-[170px] lg:block"><span className="sr-only">ID пользователя</span><input type="number" min="1" className="field !rounded-xl !px-3 !py-2 text-xs" value={userId} onChange={(e) => setUserId(e.target.value)} title="ID текущего пользователя" /></label></>}
         </div>
       </header>
 
       <main className="mx-auto max-w-[1440px] px-4 py-7 sm:px-7 sm:py-10">
-        <div className="mb-7 flex items-center justify-between gap-4"><div><p className="text-sm font-bold text-[#776b71]">{isAdmin ? 'Административная панель · без проверки ролей' : new Intl.DateTimeFormat('ru-RU', { weekday: 'long', day: 'numeric', month: 'long' }).format(new Date())}</p><h1 className="mt-1 font-display text-2xl font-extrabold sm:text-4xl">{view === 'booking' ? 'Как насчёт встречи?' : view === 'requests' ? 'Мои заявки' : view === 'approvals' ? 'Подтверждение заявок' : view === 'rules' ? 'Правила обработки' : 'Управление местами'}</h1></div>{loading && <LoaderCircle className="size-6 animate-spin text-[#ff477e]" />}</div>
+        <div className="mb-7 flex items-center justify-between gap-4"><div><p className="text-sm font-bold text-[#776b71]">{isAdmin ? 'Административная панель · без проверки ролей' : new Intl.DateTimeFormat('ru-RU', { weekday: 'long', day: 'numeric', month: 'long' }).format(new Date())}</p><h1 className="mt-1 font-display text-2xl font-extrabold sm:text-4xl">{view === 'booking' ? 'Как насчёт встречи?' : view === 'requests' ? 'Мои заявки' : view === 'approvals' ? 'Подтверждение заявок' : view === 'rules' ? 'Правила обработки' : view === 'events' ? 'Журнал событий' : 'Управление местами'}</h1></div>{loading && <LoaderCircle className="size-6 animate-spin text-[#ff477e]" />}</div>
         {!isAdmin && <label className="mb-5 block lg:hidden"><span className="label">ID пользователя</span><input type="number" min="1" className="field max-w-48" value={userId} onChange={(e) => setUserId(e.target.value)} /></label>}
         {view === 'booking' && <BookingView rooms={rooms} userId={userId} onCreated={refresh} notify={notify} />}
         {view === 'requests' && <RequestsView rooms={rooms} loading={loading} onRefresh={refresh} onAction={refresh} notify={notify} userId={userId} />}
         {view === 'approvals' && <RequestsView rooms={rooms} loading={loading} onRefresh={refresh} onAction={refresh} notify={notify} canReview popularTags={popularTags} />}
         {view === 'rooms' && <RoomsView rooms={rooms} onRefresh={refresh} notify={notify} />}
         {view === 'rules' && isAdmin && <RulesView notify={notify} />}
+        {view === 'events' && isAdmin && <EventsView />}
       </main>
 
-      <nav className="fixed bottom-3 left-1/2 z-40 flex w-[calc(100%-1.5rem)] -translate-x-1/2 items-center justify-around rounded-2xl border border-[#241b20]/10 bg-white/95 p-2 shadow-card backdrop-blur md:hidden">{nav.map(({ id, label, icon: Icon, count }) => <button key={id} onClick={() => setView(id)} className={`relative flex min-w-20 flex-col items-center gap-1 rounded-xl px-3 py-2 text-[11px] font-extrabold ${view === id ? 'bg-[#241b20] text-white' : 'text-[#776b71]'}`}><Icon className="size-5" />{label}{count > 0 && <span className="absolute right-2 top-1 grid min-w-4 place-items-center rounded-full bg-[#ff5d8f] px-1 text-[9px] text-white">{count}</span>}</button>)}</nav>
+      <nav className={`fixed bottom-3 left-1/2 z-40 flex w-[calc(100%-1.5rem)] -translate-x-1/2 items-center justify-around rounded-2xl border border-[#241b20]/10 bg-white/95 p-2 shadow-card backdrop-blur ${isAdmin ? 'lg:hidden' : 'md:hidden'}`}>{nav.map(({ id, label, mobileLabel, icon: Icon, count }) => <button key={id} onClick={() => setView(id)} aria-current={view === id ? 'page' : undefined} className={`relative flex min-w-0 flex-1 flex-col items-center gap-1 rounded-xl px-1 py-2 text-[11px] font-extrabold ${view === id ? 'bg-[#241b20] text-white' : 'text-[#776b71]'}`}><Icon className="size-5" />{mobileLabel ?? label}{count > 0 && <span className="absolute right-2 top-1 grid min-w-4 place-items-center rounded-full bg-[#ff5d8f] px-1 text-[9px] text-white">{count}</span>}</button>)}</nav>
       <Toast toast={toast} onClose={() => setToast(null)} />
-      <div className="h-24 md:hidden" />
+      <div className={`h-24 ${isAdmin ? 'lg:hidden' : 'md:hidden'}`} />
     </div>
   )
 }

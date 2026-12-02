@@ -22,6 +22,13 @@ async function request(path, options = {}) {
 }
 
 export const api = {
+  events: {
+    byResult: ({ result, from, to, cursor }, signal) => {
+      const params = new URLSearchParams({ result, from, to })
+      if (cursor) params.set('cursor', cursor)
+      return request(`/events?${params}`, { signal })
+    },
+  },
   rooms: {
     all: () => request('/rooms'),
     available: ({ startsAt, endsAt, attendeesCount }) => {
