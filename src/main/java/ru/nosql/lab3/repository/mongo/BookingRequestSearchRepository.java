@@ -29,6 +29,10 @@ public class BookingRequestSearchRepository {
         return mongo.find(query, BookingRequest.class);
     }
 
+    public List<BookingRequest> findAll(RequestSearchQuery filters, Sort sort) {
+        return mongo.find(query(filters).with(sort), BookingRequest.class);
+    }
+
     private Query query(RequestSearchQuery filters) {
         List<Criteria> conditions = new ArrayList<>();
         if (filters.roomId() != null && !filters.roomId().isBlank()) {
@@ -42,9 +46,6 @@ public class BookingRequestSearchRepository {
         }
         if (filters.status() != null) {
             conditions.add(Criteria.where("status").is(filters.status()));
-        }
-        if (filters.historyAction() != null) {
-            conditions.add(Criteria.where("history.action").is(filters.historyAction()));
         }
         if (filters.updatedFrom() != null || filters.updatedTo() != null) {
             Criteria updatedAt = Criteria.where("updatedAt");

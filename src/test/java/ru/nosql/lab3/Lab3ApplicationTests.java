@@ -17,19 +17,23 @@ import org.springframework.data.mongodb.core.query.Update;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import ru.nosql.lab3.domain.BookingEvent;
 import ru.nosql.lab3.domain.BookingRequest;
 import ru.nosql.lab3.domain.Building;
 import ru.nosql.lab3.domain.RequestStatus;
 import ru.nosql.lab3.domain.RequestAction;
+import ru.nosql.lab3.domain.RequestHistoryEntry;
 import ru.nosql.lab3.domain.Room;
 import ru.nosql.lab3.dto.CreateRequestDto;
 import ru.nosql.lab3.dto.CreateRoomDto;
 import ru.nosql.lab3.dto.RejectRequestDto;
 import ru.nosql.lab3.dto.RequestDto;
+import ru.nosql.lab3.dto.RequestSearchQuery;
 import ru.nosql.lab3.dto.TagCountDto;
 import ru.nosql.lab3.exception.ConflictException;
 import ru.nosql.lab3.exception.ValidationException;
 import ru.nosql.lab3.repository.redis.RedisRequestDraftRepository;
+import ru.nosql.lab3.repository.scylla.ScyllaBookingEvents;
 import ru.nosql.lab3.service.BookingRequestService;
 import ru.nosql.lab3.service.RoomService;
 
@@ -46,12 +50,14 @@ import static org.mockito.Mockito.*;
 import static org.springframework.data.mongodb.core.query.Criteria.where;
 
 @SpringBootTest(properties = {
-        "spring.mongodb.uri=${TEST_MONGODB_URI:mongodb://localhost:27017/lab_3_test?replicaSet=rs0&directConnection=true}"
+        "spring.mongodb.uri=${TEST_MONGODB_URI:mongodb://localhost:27017/lab_3_test?replicaSet=rs0&directConnection=true}",
+        "spring.cassandra.keyspace-name=lab_3_test"
 })
 class Lab3ApplicationTests {
     @Autowired MongoTemplate mongo;
     @Autowired RoomService rooms;
     @Autowired BookingRequestService requests;
+    @Autowired ScyllaBookingEvents events;
     @Autowired ru.nosql.lab3.service.ProcessingRuleService rules;
     @Autowired PlatformTransactionManager transactionManager;
     @MockitoBean RedisRequestDraftRepository drafts;
@@ -108,7 +114,9 @@ class Lab3ApplicationTests {
         assertEquals(pending.createdAt(), pending.updatedAt());
         var document = mongo.getCollection("booking_requests")
                 .find(new Document("_id", new ObjectId(request.id()))).first();
-        assertEquals("CREATED", document.getList("history", Document.class).get(0).getString("action"));
+        assertFalse(document.containsKey("history"));
+        assertFalse(document.containsKey("historyActions"));
+        assertFalse(document.containsKey("historyMonths"));
         verify(drafts).deleteById(42);
         requests.approve(request.id());
         var stored = requests.findById(request.id());
@@ -164,10 +172,13 @@ class Lab3ApplicationTests {
         var request = createRequest(room.id());
         var before = requests.findById(request.id());
         var transaction = new TransactionTemplate(transactionManager);
+        String month = before.history().get(0).utcMonth();
 
         assertThrows(IllegalStateException.class, () -> transaction.executeWithoutResult(status -> {
-            requests.approve(request.id());
+            var approved = requests.approve(request.id());
             assertEquals(2, requests.findById(request.id()).history().size());
+            assertTrue(events.findByMonth(request.id(), approved.history().get(1).utcMonth())
+                    .stream().noneMatch(entry -> entry.action() == RequestAction.APPROVED));
             throw new IllegalStateException("Force rollback after approval was saved");
         }));
 
@@ -176,21 +187,45 @@ class Lab3ApplicationTests {
         assertNull(after.reviewedAt());
         assertEquals(before.history(), after.history());
         assertEquals(before.updatedAt(), after.updatedAt());
+        assertEquals(List.of(RequestAction.CREATED), events.findByMonth(request.id(), month)
+                .stream().map(RequestHistoryEntry::action).toList());
     }
 
     @Test
-    void processesExistingRequestWithoutHistory() {
-        var room = rooms.create(new CreateRoomDto(Building.GK, 106, 30));
-        var request = createRequest(room.id());
-        mongo.updateFirst(new Query(where("_id").is(request.id())),
-                new Update().unset("history").unset("updatedAt"), BookingRequest.class);
+    void writesCommittedEventsAndFiltersRequestsByAction() {
+        var room = rooms.create(new CreateRoomDto(Building.GK, 116, 30));
+        var approved = requests.approve(createRequest(room.id()).id());
+        createRequest(rooms.create(new CreateRoomDto(Building.GK, 117, 30)).id());
+        var approval = approved.history().get(approved.history().size() - 1);
+        assertEquals(RequestAction.APPROVED, approval.action());
+        assertTrue(events.findByMonth(approved.id(), approval.utcMonth()).contains(approval));
+        var filter = new RequestSearchQuery(null, null, null, null, RequestAction.APPROVED,
+                null, null, "createdAt", "DESC", 0, 1);
+        var page = requests.searchPage(filter);
+        assertEquals(List.of(approved.id()), page.content().stream().map(RequestDto::id).toList());
+        assertEquals(1, page.totalElements());
+        assertEquals(1, page.totalPages());
+    }
 
-        assertTrue(requests.findById(request.id()).history().isEmpty());
-        requests.approve(request.id());
-        var stored = requests.findById(request.id());
-        assertEquals(1, stored.history().size());
-        assertEquals(RequestAction.APPROVED, stored.history().get(0).action());
-        assertEquals(stored.reviewedAt(), stored.updatedAt());
+    @Test
+    void storesOneEventPerTimestampInEachMonthlyBucket() {
+        var room = rooms.create(new CreateRoomDto(Building.GK, 118, 30));
+        String id = createRequest(room.id()).id();
+        Instant january = Instant.parse("2026-01-31T23:59:59.999Z");
+        Instant february = Instant.parse("2026-02-01T00:00:00Z");
+        mongo.updateFirst(new Query(where("_id").is(id)),
+                new Update().set("createdAt", january).set("updatedAt", february), BookingRequest.class);
+        var created = new RequestHistoryEntry(RequestAction.CREATED, january, null);
+        var firstRevision = new RequestHistoryEntry(RequestAction.RULE_REVISED, february, "Первое изменение");
+        var secondRevision = new RequestHistoryEntry(RequestAction.RULE_REVISED, february, "Второе изменение");
+
+        events.save(new BookingEvent(id, created));
+        events.save(new BookingEvent(id, firstRevision));
+        events.save(new BookingEvent(id, secondRevision));
+
+        assertEquals(List.of(created), events.findByMonth(id, "2026-01"));
+        assertEquals(List.of(secondRevision), events.findByMonth(id, "2026-02"));
+        assertEquals(List.of(created, secondRevision), requests.findById(id).history());
     }
 
     @Test
@@ -352,8 +387,6 @@ class Lab3ApplicationTests {
                 new Document("reviewerComment", 123),
                 new Document("lockVersion", -1L),
                 new Document("lockVersion", 0.5),
-                new Document("history", List.of(new Document("action", "UNKNOWN").append("occurredAt", new java.util.Date()))),
-                new Document("history", List.of(new Document("action", "CREATED").append("occurredAt", "yesterday"))),
                 new Document("history", List.of(new Document("action", "CREATED")))
         );
         for (Document fields : invalidFields) {
@@ -361,9 +394,7 @@ class Lab3ApplicationTests {
         }
         assertSchemaRejection(() -> collection.updateOne(id, new Document("$unset", new Document("tags", ""))));
         collection.updateOne(id, new Document("$set", new Document("reviewedAt", null)
-                .append("reviewerComment", null).append("lockVersion", 0)
-                .append("history", List.of(new Document("action", "CREATED")
-                        .append("occurredAt", new java.util.Date()).append("comment", null)))));
+                .append("reviewerComment", null).append("lockVersion", 0)));
         collection.updateOne(id, new Document("$set", new Document("lockVersion", 1L)));
         assertEquals(1L, collection.find(id).first().getLong("lockVersion"));
         assertEquals(RequestStatus.PENDING, requests.findById(request.id()).status());

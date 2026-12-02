@@ -8,7 +8,6 @@ import org.springframework.transaction.annotation.Transactional;
 import ru.nosql.lab3.domain.BookingRequest;
 import ru.nosql.lab3.domain.RequestStatus;
 import ru.nosql.lab3.domain.Room;
-import ru.nosql.lab3.domain.RequestAction;
 import ru.nosql.lab3.domain.RequestHistoryEntry;
 import ru.nosql.lab3.dto.CreateRequestDto;
 import ru.nosql.lab3.dto.PageResultDto;
@@ -31,7 +30,7 @@ import ru.nosql.lab3.repository.redis.RedisRequestDraftRepository;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.List;
-import java.util.ArrayList;
+import java.time.temporal.ChronoUnit;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
@@ -49,6 +48,7 @@ public class BookingRequestService {
     private final RedisRequestDraftRepository draftRepository;
     private final BookingValidator bookingValidator;
     private final BookingRequestMapper requestMapper;
+    private final BookingEventJournal journal;
 
     @Transactional
     public RequestDto create(CreateRequestDto dto) {
@@ -75,7 +75,7 @@ public class BookingRequestService {
         validateCapacity(room, dto.attendeesCount());
         ensureRoomIsFree(dto.roomId(), dto.startsAt(), dto.endsAt());
 
-        Instant now = Instant.now();
+        Instant now = Instant.now().truncatedTo(ChronoUnit.MILLIS);
         BookingRequest request = new BookingRequest(
                 null,
                 dto.userId(),
@@ -90,7 +90,6 @@ public class BookingRequestService {
                 null,
                 null,
                 now,
-                new ArrayList<>(List.of(new RequestHistoryEntry(RequestAction.CREATED, now, null))),
                 dto.tags() == null ? List.of() : dto.tags().stream()
                         .filter(Objects::nonNull)
                         .map(tag -> tag.strip().toLowerCase(Locale.ROOT))
@@ -99,13 +98,14 @@ public class BookingRequestService {
                         .toList()
         );
 
-        BookingRequest saved = requestRepository.save(request);
+        var entry = request.recordCreated();
+        BookingRequest saved = saveWithEvent(request, entry);
         draftRepository.deleteById(dto.userId());
-        return requestMapper.toDto(saved);
+        return requestMapper.toDto(saved, List.of(entry));
     }
 
     public RequestDto findById(String id) {
-        return requestMapper.toDto(findRequest(id));
+        return toDto(findRequest(id));
     }
 
     public List<TagCountDto> findPopularTags() {
@@ -114,7 +114,7 @@ public class BookingRequestService {
 
     public List<RequestDto> findAll() {
         return requestRepository.findAllByOrderByCreatedAtAscIdAsc().stream()
-                .map(requestMapper::toDto)
+                .map(this::toDto)
                 .toList();
     }
 
@@ -123,7 +123,7 @@ public class BookingRequestService {
             throw new ValidationException("Статус заявки обязателен");
         }
         return requestRepository.findAllByStatusOrderByCreatedAtAscIdAsc(status).stream()
-                .map(requestMapper::toDto)
+                .map(this::toDto)
                 .toList();
     }
 
@@ -136,8 +136,7 @@ public class BookingRequestService {
 
         ensureRoomIsFree(room.getId(), request.getStartsAt(), request.getEndsAt());
 
-        request.approve(Instant.now());
-        return requestMapper.toDto(requestRepository.save(request));
+        return toDto(saveWithEvent(request, request.approve(Instant.now().truncatedTo(ChronoUnit.MILLIS))));
     }
 
     public List<RequestDto> search(String roomId, Instant updatedFrom, Instant updatedTo, RequestStatus status) {
@@ -154,7 +153,7 @@ public class BookingRequestService {
                         roomId, updatedFrom, updatedTo)
                 : requestRepository.findByRoomAndStatusAndUpdatedAt(
                         roomId, status, updatedFrom, updatedTo);
-        return requests.stream().map(requestMapper::toDto).toList();
+        return requests.stream().map(this::toDto).toList();
     }
 
     public PageResultDto<RequestDto> searchPage(RequestSearchQuery filters) {
@@ -182,10 +181,20 @@ public class BookingRequestService {
         }
 
         Sort sort = Sort.by(direction, filters.sortBy()).and(Sort.by(direction, "_id"));
-        long total = searchRepository.count(filters);
-        List<RequestDto> content = searchRepository.find(filters, sort).stream()
-                .map(requestMapper::toDto)
-                .toList();
+
+        long total;
+        List<RequestDto> content;
+        if (filters.historyAction() == null) {
+            total = searchRepository.count(filters);
+            content = searchRepository.find(filters, sort).stream().map(this::toDto).toList();
+        } else {
+            var matches = searchRepository.findAll(filters, sort).stream()
+                    .map(this::toDto)
+                    .filter(request -> request.history().stream().anyMatch(entry -> entry.action() == filters.historyAction()))
+                    .toList();
+            total = matches.size();
+            content = matches.stream().skip((long) filters.page() * filters.size()).limit(filters.size()).toList();
+        }
         long totalPages = (total + filters.size() - 1) / filters.size();
         return new PageResultDto<>(content, filters.page(), filters.size(), total, totalPages);
     }
@@ -198,21 +207,25 @@ public class BookingRequestService {
         bookingValidator.validateRequiredText(dto.comment(), "Комментарий к отклонению");
         BookingRequest request = findPendingRequestForUpdate(id);
 
-        request.reject(Instant.now(), dto.comment());
-        return requestMapper.toDto(requestRepository.save(request));
+        return toDto(saveWithEvent(request, request.reject(Instant.now().truncatedTo(ChronoUnit.MILLIS), dto.comment())));
     }
 
     @Transactional
     public RequestDto assignRule(String requestId, ru.nosql.lab3.dto.AssignProcessingRuleDto dto) {
         if (dto == null) throw new ValidationException("Выберите правило");
+
         bookingValidator.validateRequiredText(dto.ruleId(), "Идентификатор правила");
         bookingLocks.lockRule(dto.ruleId());
+
         var rule = processingRuleService.requireRule(dto.ruleId());
         if (!rule.isActive()) throw new ConflictException("Правило обработки неактивно");
+
+
         BookingRequest request = findPendingRequestForUpdate(requestId);
-        if (dto.ruleId().equals(request.getRuleId())) return requestMapper.toDto(request);
-        request.assignRule(rule.getId(), rule.getName(), Instant.now());
-        return requestMapper.toDto(requestRepository.save(request));
+        if (dto.ruleId().equals(request.getRuleId())) return toDto(request);
+
+        var entry = request.assignRule(rule.getId(), rule.getName(), Instant.now().truncatedTo(ChronoUnit.MILLIS));
+        return toDto(saveWithEvent(request, entry));
     }
 
     @Transactional
@@ -220,7 +233,7 @@ public class BookingRequestService {
         BookingRequest request = findRequest(requestId);
         if (request.getRuleId() == null) throw new ConflictException("У заявки нет связанного правила обработки");
         reviseSharedRule(request.getRuleId(), dto);
-        return requestMapper.toDto(findRequest(requestId));
+        return toDto(findRequest(requestId));
     }
 
     @Transactional
@@ -229,21 +242,38 @@ public class BookingRequestService {
             throw new ValidationException("Укажите название или описание правила");
         }
         if (dto.name() != null) bookingValidator.validateRequiredText(dto.name(), "Название правила");
+
+
         bookingValidator.validateRequiredText(dto.comment(), "Причина изменения правила");
         bookingLocks.lockRule(ruleId);
+
+
         var rule = processingRuleService.requireRule(ruleId);
-        Instant now = Instant.now();
+        Instant now = Instant.now().truncatedTo(ChronoUnit.MILLIS);
+
         rule.revise(dto.name() == null ? rule.getName() : dto.name().strip(),
                 dto.description() == null ? rule.getDescription() : dto.description().strip(), now);
         ruleRepository.save(rule);
+
         for (var linked : requestRepository.findAllByRuleIdOrderByIdAsc(ruleId)) {
             bookingLocks.lockRequest(linked.getId());
             var request = findRequest(linked.getId());
-            request.recordRuleRevision(now, "Правило «" + rule.getName() + "» обновлено. " + dto.comment().strip());
-            requestRepository.save(request);
+            var entry = request.recordRuleRevision(now, "Правило «" + rule.getName() + "» обновлено. " + dto.comment().strip());
+            saveWithEvent(request, entry);
         }
         return processingRuleService.findById(ruleId);
     }
+
+    private BookingRequest saveWithEvent(BookingRequest request, RequestHistoryEntry entry) {
+        BookingRequest saved = requestRepository.save(request);
+        journal.recordAfterCommit(saved.getId(), entry);
+        return saved;
+    }
+
+    private RequestDto toDto(BookingRequest request) {
+        return requestMapper.toDto(request, journal.history(request));
+    }
+
     private BookingRequest findRequest(String id) {
         if (id == null) {
             throw new ValidationException("Идентификатор заявки обязателен");

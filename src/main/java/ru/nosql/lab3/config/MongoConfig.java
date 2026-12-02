@@ -44,7 +44,7 @@ public class MongoConfig {
             mongo.indexOps(ProcessingRule.class).createIndex(new Index()
                     .on("name", Sort.Direction.ASC).named("idx_rules_name"));
             configureValidation(mongo, "rooms", roomsSchema());
-            long migrated = tagsMigration.migrate();
+            tagsMigration.migrate();
             configureValidation(mongo, "booking_requests", requestsSchema());
             configureValidation(mongo, "processing_rules", rulesSchema());
         };
@@ -66,14 +66,6 @@ public class MongoConfig {
     }
 
     private MongoJsonSchema requestsSchema() {
-        var historyEntry = JsonSchemaObject.object()
-                .required("action", "occurredAt")
-                .additionalProperties(false)
-                .properties(
-                        string("action").possibleValues("CREATED", "APPROVED", "REJECTED", "RULE_REVISED", "RULE_ASSIGNED"),
-                        date("occurredAt"),
-                        untyped("comment").anyOf(List.of(JsonSchemaObject.string(), JsonSchemaObject.nil())));
-
         return MongoJsonSchema.builder()
                 .required("_id", "userId", "roomId", "startsAt", "endsAt", "purpose",
                         "attendeesCount", "status", "createdAt", "tags")
@@ -93,7 +85,6 @@ public class MongoConfig {
                         untyped("reviewedAt").anyOf(List.of(JsonSchemaObject.date(), JsonSchemaObject.nil())),
                         untyped("reviewerComment").anyOf(List.of(JsonSchemaObject.string(), JsonSchemaObject.nil())),
                         date("updatedAt"),
-                        array("history").items(historyEntry),
                         array("tags").items(JsonSchemaObject.string().matching("\\S")),
                         lockVersion(),
                         string("_class"))

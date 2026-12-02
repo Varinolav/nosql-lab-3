@@ -43,38 +43,37 @@ public class BookingRequest {
 
     private Instant updatedAt;
 
-    private List<RequestHistoryEntry> history = new ArrayList<>();
-
     private List<String> tags = new ArrayList<>();
 
-    public void approve(Instant reviewedAt) {
+    public RequestHistoryEntry recordCreated() {
+        return recordAction(RequestAction.CREATED, createdAt, null);
+    }
+
+    public RequestHistoryEntry approve(Instant reviewedAt) {
         status = RequestStatus.APPROVED;
         this.reviewedAt = reviewedAt;
         reviewerComment = null;
-        recordAction(RequestAction.APPROVED, reviewedAt, null);
+        return recordAction(RequestAction.APPROVED, reviewedAt, null);
     }
 
-    public void reject(Instant reviewedAt, String reviewerComment) {
+    public RequestHistoryEntry reject(Instant reviewedAt, String reviewerComment) {
         status = RequestStatus.REJECTED;
         this.reviewedAt = reviewedAt;
         this.reviewerComment = reviewerComment;
-        recordAction(RequestAction.REJECTED, reviewedAt, reviewerComment);
+        return recordAction(RequestAction.REJECTED, reviewedAt, reviewerComment);
     }
 
-    public void recordRuleRevision(Instant revisedAt, String comment) {
-        recordAction(RequestAction.RULE_REVISED, revisedAt, comment);
+    public RequestHistoryEntry recordRuleRevision(Instant revisedAt, String comment) {
+        return recordAction(RequestAction.RULE_REVISED, revisedAt, comment);
     }
 
-    public void assignRule(String ruleId, String name, Instant now) {
+    public RequestHistoryEntry assignRule(String ruleId, String name, Instant now) {
         this.ruleId = ruleId;
-        recordAction(RequestAction.RULE_ASSIGNED, now, "Назначено правило: " + name);
+        return recordAction(RequestAction.RULE_ASSIGNED, now, "Назначено правило: " + name);
     }
 
-    private void recordAction(RequestAction action, Instant occurredAt, String comment) {
+    private RequestHistoryEntry recordAction(RequestAction action, Instant occurredAt, String comment) {
         updatedAt = occurredAt;
-        if (history == null) {
-            history = new ArrayList<>();
-        }
-        history.add(new RequestHistoryEntry(action, occurredAt, comment));
+        return new RequestHistoryEntry(action, occurredAt, comment);
     }
 }
