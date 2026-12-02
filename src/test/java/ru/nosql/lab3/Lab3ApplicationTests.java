@@ -37,8 +37,9 @@ import ru.nosql.lab3.repository.scylla.ScyllaBookingEvents;
 import ru.nosql.lab3.service.BookingRequestService;
 import ru.nosql.lab3.service.RoomService;
 
-import java.time.LocalDateTime;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -172,12 +173,12 @@ class Lab3ApplicationTests {
         var request = createRequest(room.id());
         var before = requests.findById(request.id());
         var transaction = new TransactionTemplate(transactionManager);
-        String month = before.history().get(0).utcMonth();
+        LocalDate day = before.history().get(0).utcDay();
 
         assertThrows(IllegalStateException.class, () -> transaction.executeWithoutResult(status -> {
             var approved = requests.approve(request.id());
             assertEquals(2, requests.findById(request.id()).history().size());
-            assertTrue(events.findByMonth(request.id(), approved.history().get(1).utcMonth())
+            assertTrue(events.findByDay(request.id(), approved.history().get(1).utcDay())
                     .stream().noneMatch(entry -> entry.action() == RequestAction.APPROVED));
             throw new IllegalStateException("Force rollback after approval was saved");
         }));
@@ -187,7 +188,7 @@ class Lab3ApplicationTests {
         assertNull(after.reviewedAt());
         assertEquals(before.history(), after.history());
         assertEquals(before.updatedAt(), after.updatedAt());
-        assertEquals(List.of(RequestAction.CREATED), events.findByMonth(request.id(), month)
+        assertEquals(List.of(RequestAction.CREATED), events.findByDay(request.id(), day)
                 .stream().map(RequestHistoryEntry::action).toList());
     }
 
@@ -198,7 +199,7 @@ class Lab3ApplicationTests {
         createRequest(rooms.create(new CreateRoomDto(Building.GK, 117, 30)).id());
         var approval = approved.history().get(approved.history().size() - 1);
         assertEquals(RequestAction.APPROVED, approval.action());
-        assertTrue(events.findByMonth(approved.id(), approval.utcMonth()).contains(approval));
+        assertTrue(events.findByDay(approved.id(), approval.utcDay()).contains(approval));
         var filter = new RequestSearchQuery(null, null, null, null, RequestAction.APPROVED,
                 null, null, "createdAt", "DESC", 0, 1);
         var page = requests.searchPage(filter);
@@ -208,23 +209,23 @@ class Lab3ApplicationTests {
     }
 
     @Test
-    void storesOneEventPerTimestampInEachMonthlyBucket() {
+    void storesOneEventPerTimestampInEachUtcDayBucket() {
         var room = rooms.create(new CreateRoomDto(Building.GK, 118, 30));
         String id = createRequest(room.id()).id();
-        Instant january = Instant.parse("2026-01-31T23:59:59.999Z");
-        Instant february = Instant.parse("2026-02-01T00:00:00Z");
+        Instant beforeMidnight = Instant.parse("2026-02-15T23:59:59.999Z");
+        Instant midnight = Instant.parse("2026-02-16T00:00:00Z");
         mongo.updateFirst(new Query(where("_id").is(id)),
-                new Update().set("createdAt", january).set("updatedAt", february), BookingRequest.class);
-        var created = new RequestHistoryEntry(RequestAction.CREATED, january, null);
-        var firstRevision = new RequestHistoryEntry(RequestAction.RULE_REVISED, february, "Первое изменение");
-        var secondRevision = new RequestHistoryEntry(RequestAction.RULE_REVISED, february, "Второе изменение");
+                new Update().set("createdAt", beforeMidnight).set("updatedAt", midnight), BookingRequest.class);
+        var created = new RequestHistoryEntry(RequestAction.CREATED, beforeMidnight, null);
+        var firstRevision = new RequestHistoryEntry(RequestAction.RULE_REVISED, midnight, "Первое изменение");
+        var secondRevision = new RequestHistoryEntry(RequestAction.RULE_REVISED, midnight, "Второе изменение");
 
         events.save(new BookingEvent(id, created));
         events.save(new BookingEvent(id, firstRevision));
         events.save(new BookingEvent(id, secondRevision));
 
-        assertEquals(List.of(created), events.findByMonth(id, "2026-01"));
-        assertEquals(List.of(secondRevision), events.findByMonth(id, "2026-02"));
+        assertEquals(List.of(created), events.findByDay(id, LocalDate.of(2026, 2, 15)));
+        assertEquals(List.of(secondRevision), events.findByDay(id, LocalDate.of(2026, 2, 16)));
         assertEquals(List.of(created, secondRevision), requests.findById(id).history());
     }
 

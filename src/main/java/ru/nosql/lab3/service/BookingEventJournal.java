@@ -11,7 +11,6 @@ import ru.nosql.lab3.domain.RequestHistoryEntry;
 import ru.nosql.lab3.repository.scylla.ScyllaBookingEvents;
 
 import java.time.Instant;
-import java.time.YearMonth;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
@@ -34,12 +33,12 @@ public class BookingEventJournal {
         if (updatedAt == null || updatedAt.isBefore(createdAt)) {
             updatedAt = createdAt;
         }
-        var firstMonth = YearMonth.from(createdAt.atOffset(ZoneOffset.UTC));
-        var lastMonth = YearMonth.from(updatedAt.atOffset(ZoneOffset.UTC));
+        var firstDay = createdAt.atOffset(ZoneOffset.UTC).toLocalDate();
+        var lastDay = updatedAt.atOffset(ZoneOffset.UTC).toLocalDate();
 
         Map<Instant, RequestHistoryEntry> history = new TreeMap<>();
-        for (var month = firstMonth; !month.isAfter(lastMonth); month = month.plusMonths(1)) {
-            for (var entry : events.findByMonth(request.getId(), month.toString())) {
+        for (var day = firstDay; !day.isAfter(lastDay); day = day.plusDays(1)) {
+            for (var entry : events.findByDay(request.getId(), day)) {
                 history.put(entry.occurredAt(), entry);
             }
         }

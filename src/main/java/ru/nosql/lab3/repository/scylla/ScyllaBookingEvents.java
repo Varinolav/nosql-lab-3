@@ -13,6 +13,7 @@ import ru.nosql.lab3.domain.RequestHistoryEntry;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -21,33 +22,33 @@ import java.util.List;
 public class ScyllaBookingEvents implements InitializingBean {
     private final CqlSession session;
     private PreparedStatement insert;
-    private PreparedStatement findByMonth;
+    private PreparedStatement findByDay;
 
     @Override
     public void afterPropertiesSet() throws IOException {
         var schema = new ClassPathResource("scylla/booking-events.cql");
         session.execute(schema.getContentAsString(StandardCharsets.UTF_8));
         insert = session.prepare("""
-                INSERT INTO booking_history_by_request
-                (request_id, event_month, occurred_at, action, comment)
+                INSERT INTO booking_history_by_request_day
+                (request_id, event_day, occurred_at, action, comment)
                 VALUES (?, ?, ?, ?, ?)
                 """);
-        findByMonth = session.prepare("""
-                SELECT occurred_at, action, comment FROM booking_history_by_request
-                WHERE request_id = ? AND event_month = ?
+        findByDay = session.prepare("""
+                SELECT occurred_at, action, comment FROM booking_history_by_request_day
+                WHERE request_id = ? AND event_day = ?
                 """);
     }
 
     public void save(BookingEvent event) {
         var entry = event.getEntry();
-        session.execute(insert.bind(event.getRequestId(), entry.utcMonth(), entry.occurredAt(),
+        session.execute(insert.bind(event.getRequestId(), entry.utcDay(), entry.occurredAt(),
                         entry.action().name(), entry.comment())
                 .setConsistencyLevel(DefaultConsistencyLevel.LOCAL_QUORUM)
                 .setIdempotent(true));
     }
 
-    public List<RequestHistoryEntry> findByMonth(String requestId, String month) {
-        var rows = session.execute(findByMonth.bind(requestId, month)
+    public List<RequestHistoryEntry> findByDay(String requestId, LocalDate day) {
+        var rows = session.execute(findByDay.bind(requestId, day)
                 .setConsistencyLevel(DefaultConsistencyLevel.LOCAL_QUORUM));
         List<RequestHistoryEntry> history = new ArrayList<>();
         for (var row : rows) {
