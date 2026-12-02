@@ -69,14 +69,14 @@ public class ScyllaBookingEvents implements InitializingBean {
         session.execute(BatchStatement.builder(DefaultBatchType.LOGGED)
                 .addStatement(history)
                 .addStatement(byResult)
-                .setConsistencyLevel(DefaultConsistencyLevel.LOCAL_QUORUM)
+                .setConsistencyLevel(DefaultConsistencyLevel.ONE)
                 .setIdempotence(true)
                 .build());
     }
 
     public List<RequestHistoryEntry> findByDay(String requestId, LocalDate day) {
         var rows = session.execute(findByDay.bind(requestId, day)
-                .setConsistencyLevel(DefaultConsistencyLevel.LOCAL_QUORUM));
+                .setConsistencyLevel(DefaultConsistencyLevel.QUORUM));
         List<RequestHistoryEntry> history = new ArrayList<>();
         for (var row : rows) {
             history.add(readEntry(row));
@@ -87,7 +87,7 @@ public class ScyllaBookingEvents implements InitializingBean {
     public List<BookingEvent> findByResult(RequestAction result, LocalDate day, Instant from,
                                            Instant before, String beforeEventId, int limit) {
         var rows = session.execute(findByResult.bind(result.name(), day, from, before, beforeEventId, limit)
-                .setConsistencyLevel(DefaultConsistencyLevel.LOCAL_QUORUM));
+                .setConsistencyLevel(DefaultConsistencyLevel.QUORUM));
         List<BookingEvent> page = new ArrayList<>();
         for (var row : rows) {
             var entry = new RequestHistoryEntry(result, row.getInstant("occurred_at"), row.getString("comment"));
