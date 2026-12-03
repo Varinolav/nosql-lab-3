@@ -278,7 +278,7 @@ public class BookingRequestService {
 
     private BookingRequest saveWithEvent(BookingRequest request, RequestHistoryEntry entry) {
         BookingRequest saved = requestRepository.save(request);
-        journal.recordAfterCommit(saved.getId(), entry);
+        journal.recordAfterCommit(saved.getId(), saved.getRoomId(), entry);
         return saved;
     }
 

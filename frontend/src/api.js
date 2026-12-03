@@ -23,9 +23,12 @@ async function request(path, options = {}) {
 
 export const api = {
   events: {
-    byResult: ({ result, from, to, cursor }, signal) => {
-      const params = new URLSearchParams({ result, from, to })
-      if (cursor) params.set('cursor', cursor)
+    search: (filters, lastEvent, signal) => {
+      const params = new URLSearchParams(filters)
+      if (lastEvent) {
+        params.set('beforeOccurredAt', lastEvent.occurredAt)
+        params.set('beforeEventId', lastEvent.id)
+      }
       return request(`/events?${params}`, { signal })
     },
   },

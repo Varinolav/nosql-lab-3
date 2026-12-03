@@ -3,6 +3,7 @@ package ru.nosql.lab3.service;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.event.TransactionalEventListener;
 import ru.nosql.lab3.domain.BookingEvent;
@@ -14,12 +15,10 @@ import ru.nosql.lab3.dto.BookingEventPageDto;
 import ru.nosql.lab3.exception.ValidationException;
 import ru.nosql.lab3.repository.scylla.ScyllaBookingEvents;
 
-import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
-import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
@@ -32,8 +31,8 @@ public class BookingEventJournal {
     private final ScyllaBookingEvents events;
     private final ApplicationEventPublisher publisher;
 
-    public void recordAfterCommit(String requestId, RequestHistoryEntry entry) {
-        publisher.publishEvent(new BookingEvent(requestId, entry));
+    public void recordAfterCommit(String requestId, String roomId, RequestHistoryEntry entry) {
+        publisher.publishEvent(new BookingEvent(requestId, roomId, entry));
     }
 
     @TransactionalEventListener
@@ -41,70 +40,73 @@ public class BookingEventJournal {
         events.save(event);
     }
 
-    public BookingEventPageDto findByResult(RequestAction result, Instant from, Instant to, int size, String cursor) {
-        if (result == null || from == null || to == null || !from.isBefore(to)) {
-            throw new ValidationException("Укажите результат и период, в котором from меньше to");
+    public BookingEventPageDto findByResult(RequestAction result, Instant from, Instant to, int size,
+                                            Sort.Direction direction, Instant lastOccurredAt, UUID lastEventId) {
+        if (result == null) {
+            throw new ValidationException("Укажите результат операции");
+        }
+        return findPage(result, null, from, to, size, direction, lastOccurredAt, lastEventId);
+    }
+
+    public BookingEventPageDto findByRoom(String roomId, Instant from, Instant to, int size,
+                                          Sort.Direction direction, Instant lastOccurredAt, UUID lastEventId) {
+        if (roomId == null || roomId.isBlank()) {
+            throw new ValidationException("Укажите аудиторию");
+        }
+        return findPage(null, roomId.strip(), from, to, size, direction, lastOccurredAt, lastEventId);
+    }
+
+    private BookingEventPageDto findPage(RequestAction result, String roomId, Instant from, Instant to, int size,
+                                         Sort.Direction direction, Instant lastOccurredAt, UUID lastEventId) {
+        if (from == null || to == null || !from.isBefore(to)) {
+            throw new ValidationException("Укажите период, в котором from меньше to");
         }
         if (size < 1 || size > 100) {
             throw new ValidationException("Размер страницы должен быть от 1 до 100");
         }
+        if ((lastOccurredAt == null) != (lastEventId == null)) {
+            throw new ValidationException("Укажите время и идентификатор последнего события вместе");
+        }
 
         var lower = from.truncatedTo(ChronoUnit.MILLIS);
         var upper = to.truncatedTo(ChronoUnit.MILLIS);
-        String scope = result.name() + "|" + from + "|" + to + "|";
-        var boundary = cursor == null ? new EventCursor(upper, "") : decodeCursor(cursor, scope, lower, upper);
-        if (lower.equals(upper)) {
-            return new BookingEventPageDto(List.of(), null);
+
+        var position = lastOccurredAt == null ? null : lastOccurredAt.truncatedTo(ChronoUnit.MILLIS);
+        if (position != null && (position.isBefore(lower) || !position.isBefore(upper))) {
+            throw new ValidationException("Последнее событие должно быть в выбранном периоде");
         }
 
-        var oldestDay = lower.atOffset(ZoneOffset.UTC).toLocalDate();
-        var newestInstant = cursor == null ? upper.minusMillis(1) : boundary.occurredAt();
-        var newestDay = newestInstant.atOffset(ZoneOffset.UTC).toLocalDate();
+        if (lower.equals(upper)) {
+            return new BookingEventPageDto(List.of(), false);
+        }
+
+        boolean ascending = direction.isAscending();
+        boolean descendingCursor = !ascending && position != null;
+
+        var pageFrom = ascending && position != null ? position : lower;
+        var pageTo = descendingCursor ? position : upper;
+
+        var oldestDay = pageFrom.atOffset(ZoneOffset.UTC).toLocalDate();
+        var newestDay = (descendingCursor ? pageTo : pageTo.minusMillis(1)).atOffset(ZoneOffset.UTC).toLocalDate();
+        var firstDay = ascending ? oldestDay : newestDay;
+        int dayStep = ascending ? 1 : -1;
+
+
+        String eventId = lastEventId == null ? "" : lastEventId.toString();
 
         int limit = size + 1;
-        List<BookingEvent> found = new ArrayList<>(limit);
-        for (var day = newestDay; !day.isBefore(oldestDay) && found.size() < limit; day = day.minusDays(1)) {
-            found.addAll(events.findByResult(result, day, lower, boundary.occurredAt(), boundary.eventId(),
-                    limit - found.size()));
+        List<BookingEventDto> found = new ArrayList<>(limit);
+        for (var day = firstDay; !day.isBefore(oldestDay) && !day.isAfter(newestDay) && found.size() < limit;
+             day = day.plusDays(dayStep)) {
+            int remaining = limit - found.size();
+            var page = roomId == null
+                    ? events.findByResult(result, day, pageFrom, pageTo, eventId, remaining, direction)
+                    : events.findByRoom(roomId, day, pageFrom, pageTo, eventId, remaining, direction);
+            found.addAll(page);
         }
 
-        String nextCursor = null;
-        if (found.size() > size) {
-            var last = found.get(size - 1);
-            String next = scope + last.getEntry().occurredAt().toEpochMilli() + "|" + last.getId();
-            nextCursor = Base64.getUrlEncoder().withoutPadding().encodeToString(next.getBytes(StandardCharsets.UTF_8));
-        }
-
-        var content = found.stream().limit(size).map(event -> {
-            var entry = event.getEntry();
-            return new BookingEventDto(event.getId(), event.getRequestId(), entry.action(),
-                    entry.occurredAt(), entry.comment());
-        }).toList();
-        return new BookingEventPageDto(content, nextCursor);
+        return new BookingEventPageDto(found.stream().limit(size).toList(), found.size() > size);
     }
-
-    private static EventCursor decodeCursor(String cursor, String scope, Instant lower, Instant upper) {
-        String invalidCursor = "Некорректный курсор событий";
-        try {
-            String value = new String(Base64.getUrlDecoder().decode(cursor), StandardCharsets.UTF_8);
-            if (!value.startsWith(scope)) {
-                throw new ValidationException(invalidCursor);
-            }
-            String[] position = value.substring(scope.length()).split("\\|", 2);
-            if (position.length != 2) {
-                throw new ValidationException(invalidCursor);
-            }
-            var occurredAt = Instant.ofEpochMilli(Long.parseLong(position[0]));
-            if (occurredAt.isBefore(lower) || !occurredAt.isBefore(upper)) {
-                throw new ValidationException(invalidCursor);
-            }
-            return new EventCursor(occurredAt, UUID.fromString(position[1]).toString());
-        } catch (IllegalArgumentException exception) {
-            throw new ValidationException(invalidCursor);
-        }
-    }
-
-    private record EventCursor(Instant occurredAt, String eventId) {}
 
     public List<RequestHistoryEntry> history(BookingRequest request, RequestHistoryEntry latestEntry) {
         Instant createdAt = request.getCreatedAt();

@@ -2,6 +2,8 @@ package ru.nosql.lab3;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.bson.Document;
 import org.bson.types.ObjectId;
 import com.mongodb.MongoWriteException;
@@ -11,6 +13,7 @@ import org.springframework.cache.CacheManager;
 import org.springframework.cache.concurrent.ConcurrentMapCache;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.TransientDataAccessException;
+import org.springframework.data.domain.Sort;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.data.mongodb.core.query.Update;
@@ -200,8 +203,11 @@ class Lab3ApplicationTests {
         assertEquals(List.of(RequestAction.CREATED), events.findByDay(request.id(), day)
                 .stream().map(RequestHistoryEntry::action).toList());
         var approvals = journal.findByResult(RequestAction.APPROVED, rollbackFrom,
-                Instant.now().plusMillis(1), 100, null);
+                Instant.now().plusMillis(1), 100, Sort.Direction.DESC, null, null);
         assertTrue(approvals.content().stream().noneMatch(event -> request.id().equals(event.requestId())));
+        var roomEvents = journal.findByRoom(room.id(), before.createdAt(),
+                Instant.now().plusMillis(1), 100, Sort.Direction.DESC, null, null);
+        assertEquals(List.of(RequestAction.CREATED), roomEvents.content().stream().map(event -> event.result()).toList());
     }
 
     @Test
@@ -213,9 +219,14 @@ class Lab3ApplicationTests {
         assertEquals(RequestAction.APPROVED, approval.action());
         assertTrue(events.findByDay(approved.id(), approval.utcDay()).contains(approval));
         var byResult = journal.findByResult(RequestAction.APPROVED, approval.occurredAt(),
-                approval.occurredAt().plusMillis(1), 100, null);
+                approval.occurredAt().plusMillis(1), 100, Sort.Direction.DESC, null, null);
         assertTrue(byResult.content().stream().anyMatch(event -> event.requestId().equals(approved.id())
                 && event.result() == RequestAction.APPROVED));
+        var roomEvents = journal.findByRoom(room.id(), approved.createdAt(),
+                approval.occurredAt().plusMillis(1), 100, Sort.Direction.DESC, null, null);
+        assertEquals(2, roomEvents.content().size());
+        assertTrue(roomEvents.content().stream().allMatch(event -> event.requestId().equals(approved.id())));
+        assertTrue(roomEvents.content().stream().anyMatch(event -> event.result() == RequestAction.APPROVED));
         var filter = new RequestSearchQuery(null, null, null, null, RequestAction.APPROVED,
                 null, null, "createdAt", "DESC", 0, 1);
         var page = requests.searchPage(filter);
@@ -236,50 +247,88 @@ class Lab3ApplicationTests {
         var firstRevision = new RequestHistoryEntry(RequestAction.RULE_REVISED, midnight, "Первое изменение");
         var secondRevision = new RequestHistoryEntry(RequestAction.RULE_REVISED, midnight, "Второе изменение");
 
-        events.save(new BookingEvent(id, created));
-        events.save(new BookingEvent(id, firstRevision));
-        events.save(new BookingEvent(id, secondRevision));
+        events.save(new BookingEvent(id, room.id(), created));
+        events.save(new BookingEvent(id, room.id(), firstRevision));
+        events.save(new BookingEvent(id, room.id(), secondRevision));
 
         assertEquals(List.of(created), events.findByDay(id, LocalDate.of(2026, 2, 15)));
         assertEquals(List.of(secondRevision), events.findByDay(id, LocalDate.of(2026, 2, 16)));
         assertEquals(List.of(created, secondRevision), requests.findById(id).history());
     }
 
-    @Test
-    void pagesEventsByResultAcrossEqualTimestampsAndUtcDays() {
+    @ParameterizedTest
+    @EnumSource(Sort.Direction.class)
+    void pagesEventsByResultAcrossEqualTimestampsAndUtcDays(Sort.Direction direction) {
         Instant from = Instant.parse("2000-06-20T23:59:59.999Z");
         Instant midnight = from.plusMillis(1);
         Instant to = midnight.plusMillis(1);
 
-        events.save(new BookingEvent(new UUID(0, 1), "older",
+        events.save(new BookingEvent(new UUID(0, 1), "older", "result-test-room",
                 new RequestHistoryEntry(RequestAction.APPROVED, from, null)));
-        events.save(new BookingEvent(new UUID(0, 2), "first-request",
+        events.save(new BookingEvent(new UUID(0, 2), "first-request", "result-test-room",
                 new RequestHistoryEntry(RequestAction.APPROVED, midnight, null)));
-        events.save(new BookingEvent(new UUID(0, 3), "second-request",
+        events.save(new BookingEvent(new UUID(0, 3), "second-request", "result-test-room",
                 new RequestHistoryEntry(RequestAction.APPROVED, midnight, null)));
-        events.save(new BookingEvent(new UUID(0, 4), "excluded-time",
+        events.save(new BookingEvent(new UUID(0, 4), "excluded-time", "result-test-room",
                 new RequestHistoryEntry(RequestAction.APPROVED, to, null)));
-        events.save(new BookingEvent(new UUID(0, 5), "excluded-result",
+        events.save(new BookingEvent(new UUID(0, 5), "excluded-result", "result-test-room",
                 new RequestHistoryEntry(RequestAction.REJECTED, midnight, null)));
 
-        var first = journal.findByResult(RequestAction.APPROVED, from, to, 1, null);
-        assertEquals(new UUID(0, 3), first.content().get(0).id());
-        assertNotNull(first.nextCursor());
         assertThrows(ValidationException.class,
-                () -> journal.findByResult(RequestAction.REJECTED, from, to, 1, first.nextCursor()));
+                () -> journal.findByResult(RequestAction.APPROVED, from, to, 1, direction, midnight, null));
+        assertThrows(ValidationException.class,
+                () -> journal.findByResult(RequestAction.APPROVED, from, midnight, 1, direction, midnight, new UUID(0, 3)));
 
-        var second = journal.findByResult(RequestAction.APPROVED, from, to, 1, first.nextCursor());
-        assertEquals(new UUID(0, 2), second.content().get(0).id());
-        assertNotNull(second.nextCursor());
-
-        var third = journal.findByResult(RequestAction.APPROVED, from, to, 1, second.nextCursor());
-        assertEquals(new UUID(0, 1), third.content().get(0).id());
-        assertNull(third.nextCursor());
+        var expectedIds = direction.isAscending()
+                ? List.of(new UUID(0, 1), new UUID(0, 2), new UUID(0, 3))
+                : List.of(new UUID(0, 3), new UUID(0, 2), new UUID(0, 1));
+        Instant lastOccurredAt = null;
+        UUID lastEventId = null;
+        for (int i = 0; i < expectedIds.size(); i++) {
+            var page = journal.findByResult(RequestAction.APPROVED, from, to, 1, direction, lastOccurredAt, lastEventId);
+            assertEquals(1, page.content().size());
+            assertEquals(i + 1 < expectedIds.size(), page.hasMore());
+            var event = page.content().get(0);
+            assertEquals(expectedIds.get(i), event.id());
+            lastOccurredAt = event.occurredAt();
+            lastEventId = event.id();
+        }
 
         var subMillisecondBounds = journal.findByResult(RequestAction.APPROVED,
-                from.plusNanos(1), to.plusNanos(1), 10, null);
-        assertEquals(List.of(new UUID(0, 3), new UUID(0, 2), new UUID(0, 1)),
-                subMillisecondBounds.content().stream().map(event -> event.id()).toList());
+                from.plusNanos(1), to.plusNanos(1), 10, direction, null, null);
+        assertEquals(expectedIds, subMillisecondBounds.content().stream().map(event -> event.id()).toList());
+    }
+
+    @ParameterizedTest
+    @EnumSource(Sort.Direction.class)
+    void pagesEventsForOneRoomAcrossUtcDays(Sort.Direction direction) {
+        String roomId = "room-pagination-test";
+        Instant from = Instant.parse("2000-02-10T23:59:59.999Z");
+        Instant midnight = from.plusMillis(1);
+        Instant to = midnight.plusMillis(1);
+        events.save(new BookingEvent(new UUID(0, 1), "room-request-1", roomId,
+                new RequestHistoryEntry(RequestAction.CREATED, from, null)));
+        events.save(new BookingEvent(new UUID(0, 2), "room-request-1", roomId,
+                new RequestHistoryEntry(RequestAction.APPROVED, midnight, null)));
+        events.save(new BookingEvent(new UUID(0, 3), "room-request-2", roomId,
+                new RequestHistoryEntry(RequestAction.REJECTED, midnight, "Отменено")));
+        events.save(new BookingEvent(new UUID(0, 4), "other-room-request", "another-room",
+                new RequestHistoryEntry(RequestAction.CREATED, midnight, null)));
+        events.save(new BookingEvent(new UUID(0, 5), "room-request-3", roomId,
+                new RequestHistoryEntry(RequestAction.CREATED, to, null)));
+
+        var expectedIds = direction.isAscending() ? List.of(1L, 2L, 3L) : List.of(3L, 2L, 1L);
+        Instant lastOccurredAt = null;
+        UUID lastEventId = null;
+        for (int i = 0; i < expectedIds.size(); i++) {
+            var page = journal.findByRoom(roomId, from, to, 1, direction, lastOccurredAt, lastEventId);
+            assertEquals(1, page.content().size());
+            assertEquals(i + 1 < expectedIds.size(), page.hasMore());
+            var event = page.content().get(0);
+            assertEquals(new UUID(0, expectedIds.get(i)), event.id());
+            lastOccurredAt = event.occurredAt();
+            lastEventId = event.id();
+        }
     }
 
     @Test

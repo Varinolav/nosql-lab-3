@@ -10,9 +10,10 @@ import java.util.UUID;
 public class BookingEvent {
     private final UUID id;
     private final String requestId;
+    private final String roomId;
     private final RequestHistoryEntry entry;
 
-    public BookingEvent(String requestId, RequestHistoryEntry entry) {
-        this(UUID.randomUUID(), requestId, entry);
+    public BookingEvent(String requestId, String roomId, RequestHistoryEntry entry) {
+        this(UUID.randomUUID(), requestId, roomId, entry);
     }
 }

@@ -411,12 +411,12 @@ function initialEventFilters() {
   const from = new Date(to)
   from.setDate(from.getDate() - 7)
   const localValue = (date) => new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16)
-  return { result: 'CREATED', from: localValue(from), to: localValue(to) }
+  return { mode: 'result', result: 'CREATED', roomId: '', from: localValue(from), to: localValue(to), direction: 'DESC' }
 }
 
 const eventTime = new Intl.DateTimeFormat('ru-RU', { dateStyle: 'short', timeStyle: 'medium' })
 
-function EventsView() {
+function EventsView({ rooms }) {
   const [filters, setFilters] = useState(initialEventFilters)
   const [page, setPage] = useState(null)
   const [loading, setLoading] = useState(false)
@@ -429,21 +429,21 @@ function EventsView() {
     setFilters((current) => ({ ...current, [name]: value }))
   }
 
-  const fetchPage = async (query, cursor) => {
+  const fetchPage = async (query, lastEvent) => {
     activeRequest.current?.abort()
     const controller = new AbortController()
     activeRequest.current = controller
     setLoading(true)
     setError('')
-    if (!cursor) setPage(null)
+    if (!lastEvent) setPage(null)
 
     try {
-      const { content, nextCursor } = await api.events.byResult({ ...query, cursor }, controller.signal)
+      const { content, hasMore } = await api.events.search(query, lastEvent, controller.signal)
       if (controller.signal.aborted) return
       setPage((previous) => ({
         query,
-        content: cursor ? [...previous.content, ...content] : content,
-        nextCursor,
+        content: lastEvent ? [...previous.content, ...content] : content,
+        hasMore,
       }))
     } catch (error) {
       if (!controller.signal.aborted) setError(`Не удалось загрузить события. ${error.message}`)
@@ -460,19 +460,33 @@ function EventsView() {
       setError('Укажи начало периода раньше окончания.')
       return
     }
-    fetchPage({ result: filters.result, from: from.toISOString(), to: to.toISOString() })
+    const filter = filters.mode === 'room' ? { roomId: filters.roomId } : { result: filters.result }
+    fetchPage({ ...filter, from: from.toISOString(), to: to.toISOString(), direction: filters.direction })
   }
 
   return (
     <section className="panel overflow-hidden" aria-label="Поиск событий">
       <form onSubmit={search} className="border-b border-[#241b20]/10 bg-[#f7eef1]/60 p-5 sm:p-7">
-        <fieldset disabled={loading} className="grid min-w-0 gap-4 md:grid-cols-2 xl:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)_minmax(0,1fr)_auto]">
-          <label className="min-w-0 md:col-span-2 xl:col-span-1">
+        <fieldset disabled={loading} className="grid min-w-0 gap-4 md:grid-cols-2 xl:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_auto]">
+          <label className="min-w-0">
+            <span className="label">Искать по</span>
+            <select className="field" name="mode" value={filters.mode} onChange={update}>
+              <option value="result">Результату операции</option>
+              <option value="room">Аудитории</option>
+            </select>
+          </label>
+          {filters.mode === 'room' ? <label className="min-w-0">
+            <span className="label">Аудитория</span>
+            <select className="field" name="roomId" value={filters.roomId} onChange={update} required>
+              <option value="">Выбери аудиторию</option>
+              {rooms.map((room) => <option key={room.id} value={room.id}>{roomName(room)}</option>)}
+            </select>
+          </label> : <label className="min-w-0">
             <span className="label">Результат операции</span>
             <select className="field" name="result" value={filters.result} onChange={update}>
               {Object.entries(actionNames).map(([result, label]) => <option value={result} key={result}>{label}</option>)}
             </select>
-          </label>
+          </label>}
           <label className="min-w-0">
             <span className="label">Период с</span>
             <input className="field min-w-0" type="datetime-local" name="from" value={filters.from} onChange={update} required />
@@ -480,6 +494,13 @@ function EventsView() {
           <label className="min-w-0">
             <span className="label">До</span>
             <input className="field min-w-0" type="datetime-local" name="to" value={filters.to} onChange={update} required />
+          </label>
+          <label className="min-w-0">
+            <span className="label">Сортировка</span>
+            <select className="field" name="direction" value={filters.direction} onChange={update}>
+              <option value="DESC">Сначала новые</option>
+              <option value="ASC">Сначала старые</option>
+            </select>
           </label>
           <button type="submit" className="btn-primary self-end !text-[#241b20] md:justify-self-start">
             <Search aria-hidden="true" className="size-4" /> Найти события
@@ -506,12 +527,12 @@ function EventsView() {
         </ul>
       )}
       {page?.content.length === 0 && !loading && (
-        <div className="p-5 sm:p-7"><EmptyState icon={List} title="Событий за этот период нет" text="Выбери другой результат или измени даты поиска." /></div>
+        <div className="p-5 sm:p-7"><EmptyState icon={List} title="Событий за этот период нет" text="Измени параметры поиска." /></div>
       )}
-      {(loading || page?.nextCursor) && <div className="flex justify-center border-t border-[#241b20]/10 p-4">
+      {(loading || page?.hasMore) && <div className="flex justify-center border-t border-[#241b20]/10 p-4">
         {loading ? <p role="status" className="flex min-h-11 items-center gap-2 text-sm text-[#776b71]">
           <LoaderCircle aria-hidden="true" className="size-4 motion-safe:animate-spin" /> Загрузка событий…
-        </p> : <button className="btn-soft" type="button" onClick={() => fetchPage(page.query, page.nextCursor)}>
+        </p> : <button className="btn-soft" type="button" onClick={() => fetchPage(page.query, page.content.at(-1))}>
           Показать ещё
         </button>}
       </div>}
@@ -664,7 +685,7 @@ export default function App() {
         {view === 'approvals' && <RequestsView rooms={rooms} loading={loading} onRefresh={refresh} onAction={refresh} notify={notify} canReview popularTags={popularTags} />}
         {view === 'rooms' && <RoomsView rooms={rooms} onRefresh={refresh} notify={notify} />}
         {view === 'rules' && isAdmin && <RulesView notify={notify} />}
-        {view === 'events' && isAdmin && <EventsView />}
+        {view === 'events' && isAdmin && <EventsView rooms={rooms} />}
       </main>
 
       <nav className={`fixed bottom-3 left-1/2 z-40 flex w-[calc(100%-1.5rem)] -translate-x-1/2 items-center justify-around rounded-2xl border border-[#241b20]/10 bg-white/95 p-2 shadow-card backdrop-blur ${isAdmin ? 'lg:hidden' : 'md:hidden'}`}>{nav.map(({ id, label, mobileLabel, icon: Icon, count }) => <button key={id} onClick={() => setView(id)} aria-current={view === id ? 'page' : undefined} className={`relative flex min-w-0 flex-1 flex-col items-center gap-1 rounded-xl px-1 py-2 text-[11px] font-extrabold ${view === id ? 'bg-[#241b20] text-white' : 'text-[#776b71]'}`}><Icon className="size-5" />{mobileLabel ?? label}{count > 0 && <span className="absolute right-2 top-1 grid min-w-4 place-items-center rounded-full bg-[#ff5d8f] px-1 text-[9px] text-white">{count}</span>}</button>)}</nav>
