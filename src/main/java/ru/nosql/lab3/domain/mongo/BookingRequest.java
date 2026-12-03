@@ -1,10 +1,13 @@
-package ru.nosql.lab3.domain;
+package ru.nosql.lab3.domain.mongo;
 
 import org.springframework.data.annotation.Id;
 import org.springframework.data.mongodb.core.mapping.Document;
 import lombok.AllArgsConstructor;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
+import ru.nosql.lab3.domain.RequestAction;
+import ru.nosql.lab3.domain.RequestHistoryEntry;
+import ru.nosql.lab3.domain.RequestStatus;
 
 import java.time.Instant;
 import java.time.LocalDateTime;

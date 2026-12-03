@@ -2,7 +2,7 @@ package ru.nosql.lab3.service;
 
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
-import ru.nosql.lab3.domain.ProcessingRule;
+import ru.nosql.lab3.domain.mongo.ProcessingRule;
 import ru.nosql.lab3.dto.CreateProcessingRuleDto;
 import ru.nosql.lab3.dto.ProcessingRuleDto;
 import ru.nosql.lab3.exception.NotFoundException;

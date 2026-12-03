@@ -1,4 +1,4 @@
-package ru.nosql.lab3.domain;
+package ru.nosql.lab3.domain.mongo;
 
 import lombok.AccessLevel;
 import lombok.AllArgsConstructor;

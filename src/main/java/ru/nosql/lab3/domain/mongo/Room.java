@@ -1,4 +1,4 @@
-package ru.nosql.lab3.domain;
+package ru.nosql.lab3.domain.mongo;
 
 import org.springframework.data.annotation.Id;
 import org.springframework.data.mongodb.core.mapping.Document;
@@ -6,6 +6,7 @@ import lombok.AccessLevel;
 import lombok.AllArgsConstructor;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
+import ru.nosql.lab3.domain.Building;
 
 @Document("rooms")
 @Getter

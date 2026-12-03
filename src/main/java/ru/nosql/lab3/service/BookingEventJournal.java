@@ -6,7 +6,7 @@ import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.event.TransactionalEventListener;
 import ru.nosql.lab3.domain.BookingEvent;
-import ru.nosql.lab3.domain.BookingRequest;
+import ru.nosql.lab3.domain.mongo.BookingRequest;
 import ru.nosql.lab3.domain.RequestAction;
 import ru.nosql.lab3.domain.RequestHistoryEntry;
 import ru.nosql.lab3.dto.BookingEventDto;

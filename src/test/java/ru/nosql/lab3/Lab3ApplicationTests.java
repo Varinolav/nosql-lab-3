@@ -18,12 +18,12 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import ru.nosql.lab3.domain.BookingEvent;
-import ru.nosql.lab3.domain.BookingRequest;
+import ru.nosql.lab3.domain.mongo.BookingRequest;
 import ru.nosql.lab3.domain.Building;
 import ru.nosql.lab3.domain.RequestStatus;
 import ru.nosql.lab3.domain.RequestAction;
 import ru.nosql.lab3.domain.RequestHistoryEntry;
-import ru.nosql.lab3.domain.Room;
+import ru.nosql.lab3.domain.mongo.Room;
 import ru.nosql.lab3.dto.CreateRequestDto;
 import ru.nosql.lab3.dto.CreateRoomDto;
 import ru.nosql.lab3.dto.RejectRequestDto;
@@ -54,7 +54,7 @@ import static org.springframework.data.mongodb.core.query.Criteria.where;
 
 @SpringBootTest(properties = {
         "spring.mongodb.uri=${TEST_MONGODB_URI:mongodb://localhost:27017/lab_3_test?replicaSet=rs0&directConnection=true}",
-        "spring.cassandra.keyspace-name=lab_3_test"
+        "spring.cassandra.keyspace-name=${TEST_SCYLLA_KEYSPACE:lab_3_test}"
 })
 class Lab3ApplicationTests {
     @Autowired MongoTemplate mongo;

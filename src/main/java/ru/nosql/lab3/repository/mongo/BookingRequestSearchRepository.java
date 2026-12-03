@@ -6,7 +6,7 @@ import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.stereotype.Repository;
-import ru.nosql.lab3.domain.BookingRequest;
+import ru.nosql.lab3.domain.mongo.BookingRequest;
 import ru.nosql.lab3.dto.RequestSearchQuery;
 
 import java.util.ArrayList;

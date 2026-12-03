@@ -13,9 +13,9 @@ import org.springframework.data.mongodb.core.schema.JsonSchemaObject;
 import org.springframework.data.mongodb.core.schema.JsonSchemaProperty;
 import org.springframework.data.mongodb.core.schema.MongoJsonSchema;
 import org.springframework.transaction.annotation.EnableTransactionManagement;
-import ru.nosql.lab3.domain.Room;
-import ru.nosql.lab3.domain.BookingRequest;
-import ru.nosql.lab3.domain.ProcessingRule;
+import ru.nosql.lab3.domain.mongo.Room;
+import ru.nosql.lab3.domain.mongo.BookingRequest;
+import ru.nosql.lab3.domain.mongo.ProcessingRule;
 
 import java.util.List;
 

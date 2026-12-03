@@ -1,7 +1,7 @@
 package ru.nosql.lab3.repository.mongo;
 
 import org.springframework.data.mongodb.repository.MongoRepository;
-import ru.nosql.lab3.domain.Room;
+import ru.nosql.lab3.domain.mongo.Room;
 
 import java.util.List;
 

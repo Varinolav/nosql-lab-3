@@ -3,7 +3,7 @@ package ru.nosql.lab3.repository.mongo;
 import org.springframework.data.mongodb.repository.MongoRepository;
 import org.springframework.data.mongodb.repository.Query;
 import org.springframework.data.mongodb.repository.Aggregation;
-import ru.nosql.lab3.domain.BookingRequest;
+import ru.nosql.lab3.domain.mongo.BookingRequest;
 import ru.nosql.lab3.domain.RequestStatus;
 import ru.nosql.lab3.dto.TagCountDto;
 

@@ -5,9 +5,9 @@ import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.data.mongodb.core.query.Update;
 import org.springframework.stereotype.Component;
-import ru.nosql.lab3.domain.BookingRequest;
-import ru.nosql.lab3.domain.ProcessingRule;
-import ru.nosql.lab3.domain.Room;
+import ru.nosql.lab3.domain.mongo.BookingRequest;
+import ru.nosql.lab3.domain.mongo.ProcessingRule;
+import ru.nosql.lab3.domain.mongo.Room;
 
 import static org.springframework.data.mongodb.core.query.Criteria.where;
 

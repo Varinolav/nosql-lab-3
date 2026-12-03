@@ -2,7 +2,7 @@ package ru.nosql.lab3.service;
 
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
-import ru.nosql.lab3.domain.RequestDraft;
+import ru.nosql.lab3.domain.redis.RequestDraft;
 import ru.nosql.lab3.dto.RequestDraftDto;
 import ru.nosql.lab3.dto.SaveRequestDraftDto;
 import ru.nosql.lab3.exception.NotFoundException;

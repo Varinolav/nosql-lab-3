@@ -1,7 +1,7 @@
 package ru.nosql.lab3.repository.mongo;
 
 import org.springframework.data.mongodb.repository.MongoRepository;
-import ru.nosql.lab3.domain.ProcessingRule;
+import ru.nosql.lab3.domain.mongo.ProcessingRule;
 
 import java.util.List;
 

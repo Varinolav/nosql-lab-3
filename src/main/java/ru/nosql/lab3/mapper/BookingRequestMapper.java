@@ -2,7 +2,7 @@ package ru.nosql.lab3.mapper;
 
 import org.mapstruct.Mapper;
 import org.mapstruct.Mapping;
-import ru.nosql.lab3.domain.BookingRequest;
+import ru.nosql.lab3.domain.mongo.BookingRequest;
 import ru.nosql.lab3.domain.RequestHistoryEntry;
 import ru.nosql.lab3.dto.RequestDto;
 
