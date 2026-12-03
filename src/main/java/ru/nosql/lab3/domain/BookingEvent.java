@@ -1,16 +1,12 @@
 package ru.nosql.lab3.domain;
 
-import lombok.AllArgsConstructor;
-import lombok.EqualsAndHashCode;
-import lombok.Getter;
-import lombok.ToString;
+import lombok.*;
 
 import java.util.UUID;
 
 @Getter
 @AllArgsConstructor
-@EqualsAndHashCode
-@ToString
+@Setter
 public class BookingEvent {
     private final UUID id;
     private final String requestId;

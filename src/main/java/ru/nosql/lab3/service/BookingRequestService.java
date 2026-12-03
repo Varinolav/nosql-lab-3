@@ -11,6 +11,7 @@ import ru.nosql.lab3.domain.Room;
 import ru.nosql.lab3.domain.RequestHistoryEntry;
 import ru.nosql.lab3.dto.CreateRequestDto;
 import ru.nosql.lab3.dto.PageResultDto;
+import ru.nosql.lab3.dto.ProcessingRuleDto;
 import ru.nosql.lab3.dto.RejectRequestDto;
 import ru.nosql.lab3.dto.RequestDto;
 import ru.nosql.lab3.dto.RequestSearchQuery;
@@ -29,9 +30,11 @@ import ru.nosql.lab3.repository.redis.RedisRequestDraftRepository;
 
 import java.time.Instant;
 import java.time.LocalDateTime;
-import java.util.List;
 import java.time.temporal.ChronoUnit;
+import java.util.HashMap;
+import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
@@ -136,7 +139,8 @@ public class BookingRequestService {
 
         ensureRoomIsFree(room.getId(), request.getStartsAt(), request.getEndsAt());
 
-        return toDto(saveWithEvent(request, request.approve(Instant.now().truncatedTo(ChronoUnit.MILLIS))));
+        var entry = request.approve(Instant.now().truncatedTo(ChronoUnit.MILLIS));
+        return toDto(saveWithEvent(request, entry), entry);
     }
 
     public List<RequestDto> search(String roomId, Instant updatedFrom, Instant updatedTo, RequestStatus status) {
@@ -207,7 +211,8 @@ public class BookingRequestService {
         bookingValidator.validateRequiredText(dto.comment(), "Комментарий к отклонению");
         BookingRequest request = findPendingRequestForUpdate(id);
 
-        return toDto(saveWithEvent(request, request.reject(Instant.now().truncatedTo(ChronoUnit.MILLIS), dto.comment())));
+        var entry = request.reject(Instant.now().truncatedTo(ChronoUnit.MILLIS), dto.comment());
+        return toDto(saveWithEvent(request, entry), entry);
     }
 
     @Transactional
@@ -225,19 +230,24 @@ public class BookingRequestService {
         if (dto.ruleId().equals(request.getRuleId())) return toDto(request);
 
         var entry = request.assignRule(rule.getId(), rule.getName(), Instant.now().truncatedTo(ChronoUnit.MILLIS));
-        return toDto(saveWithEvent(request, entry));
+        return toDto(saveWithEvent(request, entry), entry);
     }
 
     @Transactional
     public RequestDto reviseRule(String requestId, ReviseProcessingRuleDto dto) {
         BookingRequest request = findRequest(requestId);
         if (request.getRuleId() == null) throw new ConflictException("У заявки нет связанного правила обработки");
-        reviseSharedRule(request.getRuleId(), dto);
-        return toDto(findRequest(requestId));
+        var revisions = reviseRuleAndRequests(request.getRuleId(), dto);
+        return toDto(findRequest(requestId), revisions.get(requestId));
     }
 
     @Transactional
-    public ru.nosql.lab3.dto.ProcessingRuleDto reviseSharedRule(String ruleId, ReviseProcessingRuleDto dto) {
+    public ProcessingRuleDto reviseSharedRule(String ruleId, ReviseProcessingRuleDto dto) {
+        reviseRuleAndRequests(ruleId, dto);
+        return processingRuleService.findById(ruleId);
+    }
+
+    private Map<String, RequestHistoryEntry> reviseRuleAndRequests(String ruleId, ReviseProcessingRuleDto dto) {
         if (dto == null || (dto.name() == null && dto.description() == null)) {
             throw new ValidationException("Укажите название или описание правила");
         }
@@ -255,13 +265,15 @@ public class BookingRequestService {
                 dto.description() == null ? rule.getDescription() : dto.description().strip(), now);
         ruleRepository.save(rule);
 
+        Map<String, RequestHistoryEntry> revisions = new HashMap<>();
         for (var linked : requestRepository.findAllByRuleIdOrderByIdAsc(ruleId)) {
             bookingLocks.lockRequest(linked.getId());
             var request = findRequest(linked.getId());
             var entry = request.recordRuleRevision(now, "Правило «" + rule.getName() + "» обновлено. " + dto.comment().strip());
             saveWithEvent(request, entry);
+            revisions.put(request.getId(), entry);
         }
-        return processingRuleService.findById(ruleId);
+        return revisions;
     }
 
     private BookingRequest saveWithEvent(BookingRequest request, RequestHistoryEntry entry) {
@@ -271,7 +283,11 @@ public class BookingRequestService {
     }
 
     private RequestDto toDto(BookingRequest request) {
-        return requestMapper.toDto(request, journal.history(request));
+        return toDto(request, null);
+    }
+
+    private RequestDto toDto(BookingRequest request, RequestHistoryEntry latestEntry) {
+        return requestMapper.toDto(request, journal.history(request, latestEntry));
     }
 
     private BookingRequest findRequest(String id) {

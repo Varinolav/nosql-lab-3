@@ -88,6 +88,9 @@ class Lab3ApplicationTests {
             var updated = requests.findById(id);
             assertEquals(RequestAction.RULE_REVISED, updated.history().get(updated.history().size() - 1).action());
         }
+        var revised = requests.reviseRule(first.id(), new ru.nosql.lab3.dto.ReviseProcessingRuleDto(
+                null, "Закрыть аудиторию", "Уточнили порядок закрытия"));
+        assertTrue(revised.history().get(revised.history().size() - 1).comment().endsWith("Уточнили порядок закрытия"));
         requests.approve(first.id());
         assertThrows(ConflictException.class, () -> requests.assignRule(first.id(), assignment));
     }
@@ -181,7 +184,9 @@ class Lab3ApplicationTests {
 
         assertThrows(IllegalStateException.class, () -> transaction.executeWithoutResult(status -> {
             var approved = requests.approve(request.id());
-            assertEquals(2, requests.findById(request.id()).history().size());
+            assertEquals(List.of(RequestAction.CREATED, RequestAction.APPROVED),
+                    approved.history().stream().map(RequestHistoryEntry::action).toList());
+            assertEquals(before.history(), requests.findById(request.id()).history());
             assertTrue(events.findByDay(request.id(), approved.history().get(1).utcDay())
                     .stream().noneMatch(entry -> entry.action() == RequestAction.APPROVED));
             throw new IllegalStateException("Force rollback after approval was saved");
@@ -270,6 +275,11 @@ class Lab3ApplicationTests {
         var third = journal.findByResult(RequestAction.APPROVED, from, to, 1, second.nextCursor());
         assertEquals(new UUID(0, 1), third.content().get(0).id());
         assertNull(third.nextCursor());
+
+        var subMillisecondBounds = journal.findByResult(RequestAction.APPROVED,
+                from.plusNanos(1), to.plusNanos(1), 10, null);
+        assertEquals(List.of(new UUID(0, 3), new UUID(0, 2), new UUID(0, 1)),
+                subMillisecondBounds.content().stream().map(event -> event.id()).toList());
     }
 
     @Test
